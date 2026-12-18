@@ -204,6 +204,96 @@ def _pia_addkey(ip, token, pubkey, user):
         return json.loads(r.read().decode())
 
 
+WG_KEY_RE = re.compile(r"^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=$")
+
+
+def parse_wg_config(text):
+    """Parse nội dung file wg-quick .conf (dán vào) -> dict các trường cần cho gluetun.
+
+    Raise ValueError nếu thiếu/sai trường bắt buộc.
+    """
+    iface, peer = {}, {}
+    section = None
+    for raw in (text or "").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or line.startswith(";"):
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            section = line[1:-1].strip().lower()
+            continue
+        if "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        k = k.strip().lower()
+        v = v.strip()
+        if section == "interface":
+            iface[k] = v
+        elif section == "peer":
+            peer[k] = v
+    priv = iface.get("privatekey", "").strip()
+    addr = iface.get("address", "").strip()
+    pub = peer.get("publickey", "").strip()
+    endpoint = peer.get("endpoint", "").strip()
+    psk = peer.get("presharedkey", "").strip()
+    mtu = iface.get("mtu", "").strip()
+    if not priv or not WG_KEY_RE.match(priv):
+        raise ValueError("PrivateKey thiếu hoặc không đúng dạng base64 (44 ký tự, kết thúc =)")
+    if not pub or not WG_KEY_RE.match(pub):
+        raise ValueError("PublicKey (trong [Peer]) thiếu hoặc không đúng dạng base64")
+    if not addr:
+        raise ValueError("Address trong [Interface] trống (vd 10.0.0.2/32)")
+    if psk and not WG_KEY_RE.match(psk):
+        raise ValueError("PresharedKey không đúng dạng base64")
+    if not endpoint or ":" not in endpoint:
+        raise ValueError("Endpoint trong [Peer] phải dạng host:port")
+    host, _, port_s = endpoint.rpartition(":")
+    host = host.strip("[]")
+    if host.startswith("[") and host.endswith("]"):
+        host = host[1:-1]
+    try:
+        port = int(port_s)
+        if not (1 <= port <= 65535):
+            raise ValueError
+    except ValueError:
+        raise ValueError(f"Endpoint port không hợp lệ: {endpoint}")
+    return {"private_key": priv, "addresses": addr, "public_key": pub,
+            "preshared_key": psk, "endpoint_host": host, "endpoint_port": port,
+            "mtu": mtu}
+
+
+def _resolve_ipv4(host):
+    """Gluetun custom WG cần VPN_ENDPOINT_IP là IP — resolve hostname nếu cần."""
+    if re.fullmatch(r"[0-9.]+", host):
+        return host
+    try:
+        infos = socket.getaddrinfo(host, None, socket.AF_INET)
+        if infos:
+            return infos[0][4][0]
+    except OSError as e:
+        raise ValueError(f"không resolve được endpoint '{host}': {e}")
+    raise ValueError(f"không resolve được endpoint '{host}' ra IPv4")
+
+
+def wg_env_lines(cfg):
+    """Sinh block env cho gluetun từ dict của parse_wg_config."""
+    ip = _resolve_ipv4(cfg["endpoint_host"])
+    addrs = ",".join(a.strip() for a in cfg["addresses"].split(",") if a.strip())
+    lines = [
+        "# WireGuard config (dán bởi người dùng, tạo bởi smart-dns-panel)",
+        "VPN_SERVICE_PROVIDER=custom",
+        "VPN_TYPE=wireguard",
+        f"VPN_ENDPOINT_IP={ip}",
+        f"VPN_ENDPOINT_PORT={cfg['endpoint_port']}",
+        f"WIREGUARD_PUBLIC_KEY={cfg['public_key']}",
+        f"WIREGUARD_PRIVATE_KEY={cfg['private_key']}",
+        f"WIREGUARD_ADDRESSES={addrs}",
+    ]
+    if cfg.get("preshared_key"):
+        lines.append(f"WIREGUARD_PRESHARED_KEY={cfg['preshared_key']}")
+    if cfg.get("mtu"):
+        lines.append(f"WIREGUARD_MTU={cfg['mtu']}")
+    return lines
+
 def _write_egress_files(name, env_lines, port):
     d = os.path.join(EGRESS_DIR, name)
     os.makedirs(os.path.join(d, "sniproxy"), exist_ok=True)
@@ -234,7 +324,7 @@ def egress_exit_ip(container):
         return None
 
 
-def create_egress(name, provider, country, wait_s=75):
+def create_egress(name, provider, country, wg_config=None, wait_s=75):
     name = (name or "").strip().lower()
     provider = (provider or "").strip().lower()
     country = (country or "").strip()
@@ -242,16 +332,24 @@ def create_egress(name, provider, country, wait_s=75):
         return {"ok": False, "error": "tên egress: chỉ a-z, 0-9, dấu -, tối đa 21 ký tự"}
     if name in ("albania", "singapore", "direct"):
         return {"ok": False, "error": f"'{name}' là egress có sẵn (built-in)"}
-    if provider not in ("pia", "surfshark"):
-        return {"ok": False, "error": "provider phải là pia hoặc surfshark"}
-    if not country:
+    if provider not in ("pia", "surfshark", "wg"):
+        return {"ok": False, "error": "provider phải là pia, surfshark hoặc wg"}
+    if provider != "wg" and not country:
         return {"ok": False, "error": "thiếu quốc gia"}
     reg = load_registry()
     if name in reg:
         return {"ok": False, "error": f"egress '{name}' đã tồn tại"}
 
     port = next_port(reg)
-    if provider == "pia":
+    if provider == "wg":
+        try:
+            cfg = parse_wg_config(wg_config)
+            env_lines = wg_env_lines(cfg)
+        except ValueError as e:
+            return {"ok": False, "error": str(e)}
+        label_country = country or cfg["endpoint_host"]
+        label_provider = "WireGuard"
+    elif provider == "pia":
         prov = _read_env(PROVIDERS_ENV)
         user = prov.get("PIA_USER", "")
         pw = prov.get("PIA_PASSWORD", "")
@@ -335,6 +433,53 @@ def create_egress(name, provider, country, wait_s=75):
         "managed": True,
         "dir": d,
     }
+    reg[name] = entry
+    save_registry(reg)
+    return {"ok": True, "egress": entry, "exit": egress_exit_ip(container)}
+
+
+def update_egress_wg(name, wg_config, wait_s=75):
+    """Thay config WireGuard (dán mới) cho egress đã tạo từ UI rồi recreate tunnel + relay."""
+    name = (name or "").strip().lower()
+    if not NAME_RE.match(name):
+        return {"ok": False, "error": "tên egress không hợp lệ"}
+    reg = load_registry()
+    if name not in reg:
+        return {"ok": False, "error": f"egress '{name}' không có trong registry (egress built-in thì sửa file compose tay)"}
+    entry = reg[name]
+    d = entry.get("dir") or os.path.join(EGRESS_DIR, name)
+    if not os.path.isdir(d):
+        return {"ok": False, "error": f"không thấy thư mục {d}"}
+    try:
+        cfg = parse_wg_config(wg_config)
+        env_lines = wg_env_lines(cfg)
+    except ValueError as e:
+        return {"ok": False, "error": str(e)}
+    env_path = os.path.join(d, "vpn.env")
+    if os.path.exists(env_path):
+        shutil.copy2(env_path, env_path + ".bak-" + time.strftime("%Y%m%d-%H%M%S"))
+    with open(env_path, "w", encoding="utf-8") as f:
+        f.write("\n".join(env_lines) + "\n")
+    os.chmod(env_path, 0o600)
+    # recreate cả hai service: netns của tunnel đổi thì relay phải tạo lại theo
+    rc, out, err = sh(f"cd {d} && docker compose up -d --force-recreate", timeout=180)
+    if rc != 0:
+        return {"ok": False, "error": f"docker compose up lỗi: {err or out}"}
+    container = entry.get("container") or f"vpn-{name}"
+    status = "starting"
+    deadline = time.time() + wait_s
+    while time.time() < deadline:
+        time.sleep(3)
+        status = _vpn_health(container)
+        if status == "healthy":
+            break
+        if status in ("unhealthy", "exited", "missing"):
+            break
+    if status != "healthy":
+        rc, logs, _ = sh(f"docker logs {container} --tail 12 2>&1", timeout=20)
+        return {"ok": False, "error": f"tunnel không healthy ({status}): {logs[-500:]}"}
+    entry["provider"] = "wg"
+    entry["country"] = entry.get("country") or ""
     reg[name] = entry
     save_registry(reg)
     return {"ok": True, "egress": entry, "exit": egress_exit_ip(container)}

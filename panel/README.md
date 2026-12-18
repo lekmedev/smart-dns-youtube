@@ -5,11 +5,16 @@ Web UI nhỏ (Python stdlib, không dependency) quản lý smart-DNS:
 - **Mức A — gán domain vào egress có sẵn** (`albania`, `singapore`, `direct` hoặc egress trong
   `builtin-egresses.json`): thêm/sửa service, Lưu → render lại dnsmasq (host + NAS nếu có) và
   router TCP Traefik.
-- **Mức B — tạo egress mới từ UI**: nhập tên + provider (`pia` | `surfshark`) + quốc gia → panel
+- **Mức B — tạo egress mới từ UI**: nhập tên + provider (`pia` | `surfshark` | `wg`) + quốc gia
+  (hoặc **dán nguyên file WireGuard `.conf`** khi chọn `wg` — dùng cho mọi nhà cung cấp có config
+  WireGuard, không cần API key) → panel
   tạo thư mục `EGRESS_DIR/<name>/` với gluetun tunnel + nginx SNI relay (netns của tunnel), cấp
   port relay kế tiếp (từ `BASE_PORT`), publish trên `<DOCKER_GATEWAY>:<port>:443`, chờ healthy,
   lưu `egresses.json`. Xoá egress: từ chối nếu đang có service dùng; ngược lại `compose down` +
   gỡ thư mục + render lại Traefik.
+- **Cập nhật WireGuard cho egress đã tạo**: dán config mới (đổi server/key/gia hạn) → panel ghi
+  lại `vpn.env`, `docker compose up -d --force-recreate` (tạo lại cả tunnel + relay vì netns đổi)
+  và chờ healthy. Nút **Sửa WG** trên từng dòng egress điền sẵn tên vào ô cập nhật.
 - **Kiểm chứng** từng service: DNS (`dig @127.0.0.1`) → HTTP qua relay (`curl --resolve`) → exit
   IP (`docker exec <vpn> wget ipinfo.io`).
 
@@ -17,9 +22,9 @@ Web UI nhỏ (Python stdlib, không dependency) quản lý smart-DNS:
 
 | File | Việc |
 |---|---|
-| `app.py` | HTTP server + API (`/api/state`, `/api/save`, `/api/verify`, `/api/egresses`, `/api/countries`, `/api/egress/create`, `/api/egress/delete`) |
+| `app.py` | HTTP server + API (`/api/state`, `/api/save`, `/api/verify`, `/api/egresses`, `/api/countries`, `/api/egress/create`, `/api/egress/wg-update`, `/api/egress/delete`) |
 | `config.py` | đọc `panel.env` (cạnh `app.py`) / biến môi trường — mọi đường dẫn, IP, host, tên container nằm ở đây |
-| `egress.py` | tạo/xoá egress: gluetun compose + SNI relay, PIA custom WG (token → serverlist → addKey), Surfshark creds |
+| `egress.py` | tạo/xoá/cập nhật egress: gluetun compose + SNI relay, PIA custom WG (token → serverlist → addKey), Surfshark creds, hoặc parse file WireGuard `.conf` dán vào (`provider=wg`) |
 | `templates/dnsmasq-creek.conf`, `templates/dnsmasq-nas.conf` | base config, `{{ADDRESSES}}` thay bằng `address=/<domain>/<RELAY_IP>` (domain `direct` bỏ qua) |
 | `panel.env.example` | mẫu cấu hình → copy thành `panel.env` rồi sửa |
 | `builtin-egresses.example.json` | mẫu khai báo egress có sẵn → copy thành `builtin-egresses.json` |
@@ -83,3 +88,12 @@ Panel **không có auth** — đặt sau Traefik `forwardAuth` (dashauth) hoặc
 - `/api/verify`: service đạt khi **mọi domain DNS đúng** và **ít nhất một domain HTTP trả lời**
   (HTTP 000 ở apex của domain asset như googlevideo/ytimg là bình thường; 3xx/4xx tính là đạt).
 - Nút "Lưu & áp dụng" chặn lưu danh sách rỗng (tránh xoá sạch định tuyến do nhầm).
+
+## Dán config WireGuard (`provider=wg`)
+
+`POST /api/egress/create` với `{"name":"jp","provider":"wg","country":"Nhật (tuỳ chọn)","wg_config":"<nội dung .conf>"}`.
+Parser đọc `[Interface]` `PrivateKey`/`Address`/`MTU` và `[Peer]` `PublicKey`/`PresharedKey`/`Endpoint`,
+bỏ `DNS`/`AllowedIPs` (gluetun tự định tuyến toàn bộ qua tunnel); hostname trong `Endpoint` được
+resolve ra IPv4 vì gluetun `custom` cần `VPN_ENDPOINT_IP`. Thiếu/sai key base64 hoặc endpoint → 400
+với thông báo rõ. `POST /api/egress/wg-update` `{"name":"jp","wg_config":"..."}` thay config cho
+egress đã tạo (backup `vpn.env` cũ, recreate tunnel + relay, chờ healthy, cập nhật provider=wg).

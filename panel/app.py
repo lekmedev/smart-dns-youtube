@@ -394,15 +394,29 @@ footer{padding:14px 28px;color:#5d6272;font-size:11.5px;border-top:1px solid #1c
   <table><thead><tr><th>Tên</th><th>Nhãn</th><th style="width:150px">Provider</th><th style="width:180px">Trạng thái</th><th style="width:110px"></th></tr></thead><tbody id="egrows"></tbody></table>
   <div class="bar" style="flex-wrap:wrap">
     <input id="egName" placeholder="tên (a-z, 0-9, -)" style="width:170px">
-    <select id="egProvider" style="width:150px" onchange="loadCountries()">
+    <select id="egProvider" style="width:210px" onchange="loadCountries()">
       <option value="pia">PIA</option>
       <option value="surfshark">Surfshark</option>
+      <option value="wg">WireGuard config (dán vào)</option>
     </select>
     <input id="egCountry" list="egCountryList" placeholder="quốc gia (vd Japan)" style="width:230px">
     <datalist id="egCountryList"></datalist>
     <button onclick="createEgress()">+ Tạo egress</button>
     <span class="msg" id="egMsg"></span>
   </div>
+  <div id="egWgWrap" style="display:none;margin:0 0 18px">
+    <div class="msg" style="margin-bottom:6px">Dán nguyên nội dung file <code>.conf</code> của WireGuard (<code>[Interface]</code> PrivateKey/Address + <code>[Peer]</code> PublicKey/Endpoint, PresharedKey nếu có). Ô "quốc gia" phía trên là nhãn tuỳ chọn.</div>
+    <textarea id="egWg" rows="9" spellcheck="false" placeholder="[Interface]&#10;PrivateKey = ...&#10;Address = 10.x.x.x/32&#10;&#10;[Peer]&#10;PublicKey = ...&#10;Endpoint = host:port&#10;AllowedIPs = 0.0.0.0/0" style="width:100%;background:#12141a;color:#e8eaf0;border:1px solid #262a36;border-radius:8px;padding:9px;font-size:12.5px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;resize:vertical"></textarea>
+  </div>
+
+  <h2 style="font-size:15px;margin:26px 0 6px;font-weight:600">Cập nhật WireGuard cho egress có sẵn</h2>
+  <div class="msg" style="margin-bottom:8px">Dán config mới (vd gia hạn/đổi server/key) rồi Cập nhật — panel ghi lại <code>vpn.env</code>, recreate tunnel + relay và chờ healthy. Không cần xoá/tạo lại egress.</div>
+  <div class="bar" style="flex-wrap:wrap;margin-top:0">
+    <input id="upName" placeholder="tên egress (vd jp)" style="width:170px">
+    <button onclick="updateWg()">Cập nhật WG</button>
+    <span class="msg" id="upMsg"></span>
+  </div>
+  <textarea id="upWg" rows="6" spellcheck="false" placeholder="[Interface] ... [Peer] ..." style="width:100%;background:#12141a;color:#e8eaf0;border:1px solid #262a36;border-radius:8px;padding:9px;font-size:12.5px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;resize:vertical"></textarea>
 </main>
 <footer>smart-dns-panel · dữ liệu: ~/apps/smart-dns-panel/state.json · dnsmasq: ~/apps/yt-albania + NAS:/volume1/docker/yt-dns</footer>
 <script>
@@ -475,6 +489,9 @@ async function verify(svc, tr){
 }
 async function loadCountries(){
   const p = document.getElementById('egProvider').value;
+  const wrap = document.getElementById('egWgWrap');
+  if(wrap) wrap.style.display = (p === 'wg') ? 'block' : 'none';
+  if(p === 'wg') return;
   const r = await fetch('/api/countries?provider='+p); const d = await r.json();
   const dl = document.getElementById('egCountryList'); dl.innerHTML='';
   (d.countries||[]).forEach(c=>{ const o=document.createElement('option'); o.value=c; dl.appendChild(o); });
@@ -498,17 +515,38 @@ async function loadEgresses(){
       m.className = 'msg ' + (dd.ok?'ok':'bad');
       loadEgresses(); load();
     };
-    td.appendChild(b); tr.appendChild(td);
+    td.appendChild(b);
+    if(e.managed){
+      const bu = document.createElement('button'); bu.className='ghost'; bu.textContent='Sửa WG'; bu.style.marginRight='6px';
+      bu.onclick = ()=>{ document.getElementById('upName').value = e.name; const ta=document.getElementById('upWg'); ta.focus(); ta.scrollIntoView({block:'center'}); };
+      td.insertBefore(bu, b);
+    }
+    tr.appendChild(td);
     tb.appendChild(tr);
   });
 }
 async function createEgress(){
   const m = document.getElementById('egMsg');
-  const body = {name:document.getElementById('egName').value, provider:document.getElementById('egProvider').value, country:document.getElementById('egCountry').value};
+  const prov = document.getElementById('egProvider').value;
+  const body = {name:document.getElementById('egName').value, provider:prov, country:document.getElementById('egCountry').value};
+  if(prov === 'wg') body.wg_config = document.getElementById('egWg').value;
   m.textContent = 'Đang tạo tunnel (có thể 30-60s)...'; m.className='msg';
   const r = await fetch('/api/egress/create',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});
   const d = await r.json();
-  if(d.ok){ m.textContent = 'Đã tạo '+body.name+' — exit '+(d.exit?d.exit.ip+' '+d.exit.country:'?'); m.className='msg ok'; document.getElementById('egName').value=''; document.getElementById('egCountry').value=''; }
+  if(d.ok){ m.textContent = 'Đã tạo '+body.name+' — exit '+(d.exit?d.exit.ip+' '+d.exit.country:'?'); m.className='msg ok'; document.getElementById('egName').value=''; document.getElementById('egCountry').value=''; if(prov==='wg') document.getElementById('egWg').value=''; }
+  else { m.textContent = 'Lỗi: '+(d.error||JSON.stringify(d)); m.className='msg bad'; }
+  loadEgresses(); load();
+}
+async function updateWg(){
+  const m = document.getElementById('upMsg');
+  const name = document.getElementById('upName').value.trim();
+  const cfg = document.getElementById('upWg').value;
+  if(!name){ m.textContent='Nhập tên egress cần cập nhật.'; m.className='msg bad'; return; }
+  if(!cfg.trim()){ m.textContent='Dán config WireGuard mới vào ô dưới.'; m.className='msg bad'; return; }
+  m.textContent = 'Đang cập nhật + recreate tunnel (có thể 30-60s)...'; m.className='msg';
+  const r = await fetch('/api/egress/wg-update',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({name:name, wg_config:cfg})});
+  const d = await r.json();
+  if(d.ok){ m.textContent = 'Đã cập nhật '+name+' — exit '+(d.exit?d.exit.ip+' '+d.exit.country:'?'); m.className='msg ok'; document.getElementById('upWg').value=''; }
   else { m.textContent = 'Lỗi: '+(d.error||JSON.stringify(d)); m.className='msg bad'; }
   loadEgresses(); load();
 }
@@ -567,7 +605,7 @@ class Handler(BaseHTTPRequestHandler):
                 st = egress_mod._vpn_health(v.get("container", ""))
                 out.append({"name": k, "label": v.get("label"), "provider": v.get("provider"),
                             "country": v.get("country"), "backend": v.get("backend"),
-                            "status": st,
+                            "managed": True, "status": st,
                             "exit": egress_mod.egress_exit_ip(v.get("container", "")) if st == "healthy" else None})
             return self._json(200, {"egresses": out})
         if self.path.startswith("/api/countries"):
@@ -606,7 +644,11 @@ class Handler(BaseHTTPRequestHandler):
             save_state(st)
             return self._json(200, {"ok": True, "services": st["services"], "apply": apply_state(st)})
         if self.path == "/api/egress/create":
-            r = egress_mod.create_egress(body.get("name"), body.get("provider"), body.get("country"))
+            r = egress_mod.create_egress(body.get("name"), body.get("provider"), body.get("country"),
+                                         wg_config=body.get("wg_config"))
+            return self._json(200 if r.get("ok") else 400, r)
+        if self.path == "/api/egress/wg-update":
+            r = egress_mod.update_egress_wg(body.get("name"), body.get("wg_config"))
             return self._json(200 if r.get("ok") else 400, r)
         if self.path == "/api/egress/delete":
             st = load_state()
