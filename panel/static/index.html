@@ -126,10 +126,10 @@ footer{padding:18px 24px 28px;color:var(--muted);font-size:12px;text-align:cente
 
   <section class="card">
     <h2>Dịch vụ</h2>
-    <p class="hint">Mỗi dòng = 1 nhóm domain đi qua 1 egress. Lưu sẽ ghi dnsmasq creek + NAS, restart <code>yt-dns</code> cả hai và cập nhật router Traefik.</p>
+    <p class="hint">Mỗi dòng = 1 nhóm domain đi qua 1 egress. Lưu sẽ ghi dnsmasq creek + NAS, restart <code>yt-dns</code> cả hai và cập nhật router Traefik. <b>Auto</b>: classifier DNS + SNI router tự nhận diện hostname (vd mọi domain YouTube, kể cả domain mới) và route từ request đầu — không cần liệt kê đủ domain.</p>
     <div class="tblwrap">
       <table><thead><tr>
-        <th style="width:150px">Tên</th><th>Domain (cách nhau dấu phẩy)</th><th style="width:220px">Đi qua</th><th style="width:200px"></th>
+        <th style="width:150px">Tên</th><th>Domain (cách nhau dấu phẩy)</th><th style="width:220px">Đi qua</th><th style="width:90px">Auto</th><th style="width:200px"></th>
       </tr></thead><tbody id="rows"></tbody></table>
     </div>
     <div class="bar">
@@ -203,16 +203,20 @@ function row(s){
   Object.entries(EGRESSES).forEach(([k,v])=>{ const o=document.createElement('option'); o.value=k; o.textContent=v.label; sel.appendChild(o); });
   sel.value = s.egress || 'direct';
   tdEg.appendChild(sel);
+  const tdAuto = document.createElement('td'); tdAuto.className='c-auto';
+  const cb = document.createElement('input'); cb.type='checkbox'; cb.style.width='auto'; cb.title='Tự nhận diện hostname theo ruleset (vd youtube) — không cần liệt kê domain';
+  cb.checked = !!s.auto;
+  tdAuto.appendChild(cb);
   const tdAct = document.createElement('td'); tdAct.className='c-act';
   const bV = document.createElement('button'); bV.className='ghost'; bV.textContent='Kiểm chứng';
-  bV.onclick = ()=> verify({name:inp.value, egress:sel.value, domains:parseDomains(ta.value)}, tr);
+  bV.onclick = ()=> verify({name:inp.value, egress:sel.value, domains:parseDomains(ta.value), auto: cb.checked ? 'youtube' : ''}, tr);
   const bD = document.createElement('button'); bD.className='danger'; bD.textContent='Xoá'; bD.style.marginLeft='6px';
   bD.onclick = ()=> tr.remove();
   tdAct.appendChild(bV); tdAct.appendChild(bD);
-  tr.append(tdName, tdDom, tdEg, tdAct);
+  tr.append(tdName, tdDom, tdEg, tdAuto, tdAct);
   // dòng kết quả kiểm chứng nằm dưới, colspan=4 trong <tr> riêng (không làm bảng thành 8 cột)
   const trRes = document.createElement('tr');
-  const tdRes = document.createElement('td'); tdRes.colSpan = 4; tdRes.className='result'; tdRes.style.display='none';
+  const tdRes = document.createElement('td'); tdRes.colSpan = 5; tdRes.className='result'; tdRes.style.display='none';
   trRes.appendChild(tdRes); tr._res = tdRes; trRes.style.display='none'; tr._resRow = trRes;
   const frag = document.createDocumentFragment(); frag.append(tr, trRes);
   return frag;
@@ -225,7 +229,8 @@ function collect(){
   return rows.map(tr=>({
     name: tr.children[0].querySelector('input').value,
     domains: parseDomains(tr.children[1].querySelector('textarea').value),
-    egress: tr.children[2].querySelector('select').value
+    egress: tr.children[2].querySelector('select').value,
+    auto: tr.children[3].querySelector('input').checked ? 'youtube' : ''
   }));
 }
 async function save(){

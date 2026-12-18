@@ -32,6 +32,9 @@ NAS_RESTART_CMD = config.NAS_RESTART_CMD
 
 RELAY_IP = config.RELAY_IP
 DOCKER_GATEWAY = config.DOCKER_GATEWAY
+SNI_ROUTER_BACKEND = config.SNI_ROUTER_BACKEND
+SNI_ROUTER_EXCLUDE = config.SNI_ROUTER_EXCLUDE
+NAS_STATE_FILE = config.NAS_STATE_FILE
 DOT_HOST = config.DOT_HOST
 DOT_BACKEND = config.DOT_BACKEND
 PORT = config.PORT
@@ -115,7 +118,10 @@ def validate(state):
         if eg not in get_egresses():
             errs.append(f"{name or i+1}: egress '{eg}' không hợp lệ")
         doms = s.get("domains") or []
-        if not doms:
+        auto = (s.get("auto") or "").strip()
+        if auto and not re.fullmatch(r"[a-z0-9_-]+(,[a-z0-9_-]+)*", auto):
+            errs.append(f"{name or i+1}: auto '{auto}' không hợp lệ")
+        if not doms and not auto:
             errs.append(f"{name or i+1}: chưa có domain")
         for d in doms:
             d = d.strip().lower()
@@ -130,18 +136,22 @@ def validate(state):
 def normalise(state):
     out = []
     for s in state["services"]:
-        out.append({
+        svc = {
             "name": s["name"].strip(),
             "egress": s["egress"],
             "domains": [d.strip().lower() for d in s["domains"] if d.strip()],
-        })
+        }
+        auto = (s.get("auto") or "").strip()
+        if auto:
+            svc["auto"] = auto
+        out.append(svc)
     return {"services": out}
 
 
 def address_lines(state, indent=""):
     lines = []
     for s in state["services"]:
-        if s["egress"] == "direct":
+        if s["egress"] == "direct" or s.get("auto"):
             continue
         lines.append(f"# {s['name']} -> {get_egresses()[s['egress']]['label']}")
         for d in s["domains"]:
@@ -169,7 +179,7 @@ def render_tcp_section(state):
     groups = {}
     for s in state["services"]:
         eg = s["egress"]
-        if eg == "direct":
+        if eg == "direct" or s.get("auto"):
             continue
         g = groups.setdefault(eg, {"domains": [], "names": []})
         g["domains"].extend(s["domains"])
@@ -213,6 +223,26 @@ def render_tcp_section(state):
             "      loadBalancer:",
             "        servers:",
             f"          - address: \"{info['backend']}\"",
+        ]
+    if SNI_ROUTER_BACKEND:
+        excl = SNI_ROUTER_EXCLUDE.replace("\\", "\\\\")  # escape cho YAML double-quoted
+        routers += [
+            "    # Mọi SNI chưa khớp router nào ở trên -> sni-router (đọc SNI, tự chọn egress).",
+            "    # priority 1 để luôn thua các router theo domain; loại trừ host local của Traefik.",
+            "    sni-catchall:",
+            "      entryPoints:",
+            "        - websecure",
+            f"      rule: \"HostSNIRegexp(`(?i)^.+$`) && !HostSNIRegexp(`(?i)^(.+\\\\.)?({excl})$`)\"",
+            "      priority: 1",
+            "      tls:",
+            "        passthrough: true",
+            "      service: sni-router",
+        ]
+        services += [
+            "    sni-router:",
+            "      loadBalancer:",
+            "        servers:",
+            f"          - address: \"{SNI_ROUTER_BACKEND}\"",
         ]
     out = [MANAGED_START, "tcp:"]
     out += ["  routers: {}"] if not routers else ["  routers:"] + routers
@@ -262,7 +292,15 @@ def write_nas_dnsmasq(state):
     )
     rc, out, err = sh(f"ssh -o ConnectTimeout=10 -o BatchMode=yes {NAS_HOST} '{remote}'",
                       timeout=90, input_text=content)
-    return rc == 0, (err or out)
+    if rc != 0:
+        return False, (err or out)
+    if NAS_STATE_FILE:
+        payload = json.dumps({"services": state["services"]}, ensure_ascii=False, indent=2)
+        rc2, out2, err2 = sh(f"ssh -o ConnectTimeout=10 -o BatchMode=yes {NAS_HOST} 'cat > {NAS_STATE_FILE}'",
+                             timeout=30, input_text=payload)
+        if rc2 != 0:
+            return False, (err2 or out2)
+    return True, (err or out)
 
 
 def apply_state(state):

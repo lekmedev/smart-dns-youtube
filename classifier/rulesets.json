@@ -1,0 +1,23 @@
+{
+  "youtube": {
+    "url": "https://raw.githubusercontent.com/v2fly/domain-list-community/master/data/youtube",
+    "refresh_hours": 24,
+    "builtin": [
+      "youtube.com",
+      "youtu.be",
+      "youtube-nocookie.com",
+      "googlevideo.com",
+      "ytimg.com",
+      "ggpht.com",
+      "youtubei.googleapis.com",
+      "yt.be",
+      "youtubekids.com",
+      "youtube-3rd-party.com",
+      "youtubeeducation.com",
+      "wide-youtube.l.google.com",
+      "music.youtube.com",
+      "youtube-ui.l.google.com",
+      "withyoutube.com"
+    ]
+  }
+}

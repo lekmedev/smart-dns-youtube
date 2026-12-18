@@ -1,0 +1,18 @@
+[Unit]
+Description=Smart-DNS SNI router (đọc SNI, chọn egress VPN hoặc direct)
+After=network-online.target docker.service
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 %h/apps/smart-dns-classifier/snirouter.py
+WorkingDirectory=%h/apps/smart-dns-classifier
+Environment="PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+Restart=always
+RestartSec=3
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=default.target

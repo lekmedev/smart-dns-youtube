@@ -3,6 +3,7 @@
     {
       "name": "YouTube",
       "egress": "albania",
+      "auto": "youtube",
       "domains": [
         "youtube.com",
         "youtu.be",

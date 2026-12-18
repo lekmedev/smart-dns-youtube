@@ -124,6 +124,38 @@ curl -s -m 25 --resolve www.youtube.com:443:<RELAY_IP> https://www.youtube.com/ 
 
 `"gl"` là quốc gia **YouTube** nhận — đây mới là bằng chứng; IP API bên thứ ba chỉ để tham khảo.
 
+## Auto mode: classifier DNS + SNI router (không cần liệt kê domain)
+
+Bật **Auto** cho một service trong panel (`"auto": "youtube"` trong `state.json`) thì panel
+**không** sinh `address=/domain/RELAY_IP` tĩnh nữa. Thay vào đó:
+
+1. `classifier.py` (DNS, `127.0.0.1:5054`) nằm giữa dnsmasq và cf-doh-proxy. Nó soi **tên truy
+   vấn** và **chuỗi CNAME** trong câu trả lời; khớp ruleset (geosite:youtube của v2fly, tự fetch
+   + cache 24h, kèm builtin) thì trả `A = RELAY_IP` (và rỗng cho AAAA/HTTPS để client dùng A).
+   Domain lạ như `rr12---sn-xxx.googlevideo.com` hay `yt3.ggpht.com` được route **ngay từ
+   request đầu** — hết cảnh thiếu domain.
+2. Traefik có TCP router catch-all (`sni-catchall`, `priority: 1`) bắt mọi SNI trừ host Traefik
+   tự kết thúc TLS (`SNI_ROUTER_EXCLUDE`, mặc định `8biz\.net|weup\.edu\.vn`) → `sni-router`.
+3. `snirouter.py` (`172.17.0.1:9451`) đọc SNI, tra `state.json` (service thường theo `domains`,
+   service auto theo ruleset), rồi nối vào **relay của egress** (vd `172.17.0.1:9444`) hoặc dial
+   thẳng `sni:443` nếu direct.
+
+Điều kiện tiên quyết: service auto phải có `egress != direct` — nếu để `direct`, classifier trả
+DNS thật (passthrough) và traffic không đi qua relay.
+
+Cài đặt (creek): `classifier/` → `~/apps/smart-dns-classifier/`, 2 unit trong
+`classifier/systemd/` → `~/.config/systemd/user/`, `dnsmasq` dùng `server=127.0.0.1#5054`,
+ufw mở `172.18.0.0/16 → 172.17.0.1:9451/tcp` (Traefik bridge → sni-router; port không publish
+nên bị INPUT drop nếu thiếu rule). NAS chạy `python:3.12-alpine --network host` cùng script,
+`config.env` trỏ `STATE_FILE=/app/state.json`, `CLASSIFIER_UPSTREAM=127.0.0.1:5053`; panel đẩy
+`state.json` sang `NAS_STATE_FILE` mỗi lần lưu.
+
+Kiểm chứng: `dig @127.0.0.1 rr1---sn-abc.googlevideo.com` → `RELAY_IP`;
+`curl --resolve www.youtube.com:443:<RELAY_IP> https://www.youtube.com/` → 200 + `"gl":"US"`;
+`curl --resolve example.com:443:<RELAY_IP> https://example.com/` → 200 (router dial thẳng);
+`https://smartdns.8biz.net` vẫn 302/200 (catch-all không đè host local); journal
+`smart-dns-snirouter` in `sni=... egress=... -> backend`.
+
 ## Domain set cho YouTube
 
 ```
