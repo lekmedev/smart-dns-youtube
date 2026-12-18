@@ -22,7 +22,7 @@ Web UI nhỏ (Python stdlib, không dependency) quản lý smart-DNS:
 
 | File | Việc |
 |---|---|
-| `static/index.html` | giao diện (HTML+CSS+JS thuần, gọi JSON API) — sửa file này là đổi UI, không cần restart panel; `__CHIP__` / `__EGRESS_NOTE__` được server thay |
+| `static/index.html` + `static/fonts/` | giao diện kiểu Quizlet dark (tokens trong `~/designs/quizlet/DESIGN.md`, font Lexend self-host), HTML+CSS+JS thuần, gọi JSON API — sửa file này là đổi UI, không cần restart panel; `__CHIP__` / `__EGRESS_NOTE__` được server thay |
 | `app.py` | HTTP server + API (`/api/state`, `/api/save`, `/api/verify`, `/api/egresses`, `/api/countries`, `/api/egress/create`, `/api/egress/wg-update`, `/api/egress/delete`) |
 | `config.py` | đọc `panel.env` (cạnh `app.py`) / biến môi trường — mọi đường dẫn, IP, host, tên container nằm ở đây |
 | `egress.py` | tạo/xoá/cập nhật egress: gluetun compose + SNI relay, PIA custom WG (token → serverlist → addKey), Surfshark creds, hoặc parse file WireGuard `.conf` dán vào (`provider=wg`) |
