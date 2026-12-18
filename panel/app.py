@@ -7,6 +7,7 @@ Sửa state.json -> render dnsmasq (creek + NAS) + Traefik tcp routers -> reload
 Chạy: python3 app.py  (systemd user unit smart-dns-panel.service, port 8290)
 """
 import json
+import mimetypes
 import os
 import re
 import subprocess
@@ -21,6 +22,7 @@ import egress as egress_mod  # noqa: E402
 
 STATE_FILE = config.STATE_FILE
 TPL_DIR = config.TPL_DIR
+PAGE_FILE = os.path.join(config.PANEL_DIR, "static", "index.html")
 HOST_CONF = config.HOST_CONF
 DNSMASQ_CONTAINER = config.DNSMASQ_CONTAINER
 TRAEFIK_DYN = config.TRAEFIK_DYN
@@ -345,214 +347,6 @@ def verify_service(svc):
     return out
 
 
-PAGE = """<!doctype html>
-<html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Smart-DNS · creek</title>
-<style>
-*{box-sizing:border-box}
-:root{color-scheme:dark}
-body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Inter,Roboto,sans-serif;background:#0b0c10;color:#e8eaf0}
-header{padding:22px 28px;border-bottom:1px solid #1c1e26;display:flex;align-items:center;justify-content:space-between;gap:16px}
-h1{font-size:18px;margin:0;font-weight:600;letter-spacing:-.02em}
-.sub{color:#8b90a0;font-size:12.5px;margin-top:3px}
-main{padding:22px 28px;max-width:1100px;margin:0 auto}
-table{width:100%;border-collapse:collapse;font-size:13.5px}
-th{text-align:left;color:#8b90a0;font-weight:500;font-size:12px;padding:8px 8px;border-bottom:1px solid #1c1e26}
-td{padding:8px 8px;border-bottom:1px solid #15161c;vertical-align:top}
-input,select{background:#12141a;color:#e8eaf0;border:1px solid #262a36;border-radius:8px;padding:7px 9px;font-size:13px;width:100%}
-input:focus,select:focus{outline:none;border-color:#4d68d8}
-button{background:#4d68d8;border:0;color:#fff;border-radius:8px;padding:8px 14px;font-size:13px;font-weight:600;cursor:pointer}
-button.ghost{background:#171a22;border:1px solid #2a2e3c;color:#c9cdd8;font-weight:500}
-button.danger{background:#3a1d22;border:1px solid #5b2831;color:#ff9aa5;font-weight:500}
-button:hover{filter:brightness(1.1)}
-.bar{display:flex;gap:10px;align-items:center;margin:18px 0}
-.msg{font-size:12.5px;color:#9aa0b0;white-space:pre-wrap}
-.ok{color:#6ee7a8}.bad{color:#ff8a8a}
-.chip{display:inline-block;padding:2px 8px;border-radius:99px;font-size:11px;background:#161922;border:1px solid #262a36;color:#9aa0b0}
-.result{font-size:12px;margin-top:6px;line-height:1.5}
-.dom{color:#8b90a0;font-size:12px}
-footer{padding:14px 28px;color:#5d6272;font-size:11.5px;border-top:1px solid #1c1e26;margin-top:30px}
-</style></head><body>
-<header>
-  <div><h1>Smart-DNS · định tuyến domain qua VPN</h1>
-  <div class="sub">DNS trả IP relay cho domain được chọn; Traefik đọc SNI rồi đẩy qua tunnel của nhóm. Domain để <b>direct</b> đi thẳng (vẫn qua Cloudflare Gateway lọc quảng cáo).</div></div>
-  <span class="chip">__CHIP__</span>
-</header>
-<main>
-  <table><thead><tr>
-    <th style="width:170px">Tên</th><th>Domain (cách nhau bởi dấu phẩy, mỗi dòng 1 service)</th><th style="width:230px">Đi qua</th><th style="width:170px"></th>
-  </tr></thead><tbody id="rows"></tbody></table>
-  <div class="bar">
-    <button class="ghost" onclick="addRow()">+ Thêm dịch vụ</button>
-    <button onclick="save()">Lưu &amp; áp dụng</button>
-    <span class="msg" id="msg"></span>
-  </div>
-  <div class="msg">Ghi chú: lưu sẽ ghi dnsmasq creek + NAS, restart yt-dns cả hai, cập nhật router Traefik. Kiểm chứng chạy DNS → HTTP → exit IP của tunnel.</div>
-
-  <h2 style="font-size:15px;margin:34px 0 6px;font-weight:600">Egress (tunnel VPN)</h2>
-  <div class="msg" style="margin-bottom:12px">__EGRESS_NOTE__</div>
-  <table><thead><tr><th>Tên</th><th>Nhãn</th><th style="width:150px">Provider</th><th style="width:180px">Trạng thái</th><th style="width:110px"></th></tr></thead><tbody id="egrows"></tbody></table>
-  <div class="bar" style="flex-wrap:wrap">
-    <input id="egName" placeholder="tên (a-z, 0-9, -)" style="width:170px">
-    <select id="egProvider" style="width:210px" onchange="loadCountries()">
-      <option value="pia">PIA</option>
-      <option value="surfshark">Surfshark</option>
-      <option value="wg">WireGuard config (dán vào)</option>
-    </select>
-    <input id="egCountry" list="egCountryList" placeholder="quốc gia (vd Japan)" style="width:230px">
-    <datalist id="egCountryList"></datalist>
-    <button onclick="createEgress()">+ Tạo egress</button>
-    <span class="msg" id="egMsg"></span>
-  </div>
-  <div id="egWgWrap" style="display:none;margin:0 0 18px">
-    <div class="msg" style="margin-bottom:6px">Dán nguyên nội dung file <code>.conf</code> của WireGuard (<code>[Interface]</code> PrivateKey/Address + <code>[Peer]</code> PublicKey/Endpoint, PresharedKey nếu có). Ô "quốc gia" phía trên là nhãn tuỳ chọn.</div>
-    <textarea id="egWg" rows="9" spellcheck="false" placeholder="[Interface]&#10;PrivateKey = ...&#10;Address = 10.x.x.x/32&#10;&#10;[Peer]&#10;PublicKey = ...&#10;Endpoint = host:port&#10;AllowedIPs = 0.0.0.0/0" style="width:100%;background:#12141a;color:#e8eaf0;border:1px solid #262a36;border-radius:8px;padding:9px;font-size:12.5px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;resize:vertical"></textarea>
-  </div>
-
-  <h2 style="font-size:15px;margin:26px 0 6px;font-weight:600">Cập nhật WireGuard cho egress có sẵn</h2>
-  <div class="msg" style="margin-bottom:8px">Dán config mới (vd gia hạn/đổi server/key) rồi Cập nhật — panel ghi lại <code>vpn.env</code>, recreate tunnel + relay và chờ healthy. Không cần xoá/tạo lại egress.</div>
-  <div class="bar" style="flex-wrap:wrap;margin-top:0">
-    <input id="upName" placeholder="tên egress (vd jp)" style="width:170px">
-    <button onclick="updateWg()">Cập nhật WG</button>
-    <span class="msg" id="upMsg"></span>
-  </div>
-  <textarea id="upWg" rows="6" spellcheck="false" placeholder="[Interface] ... [Peer] ..." style="width:100%;background:#12141a;color:#e8eaf0;border:1px solid #262a36;border-radius:8px;padding:9px;font-size:12.5px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;resize:vertical"></textarea>
-</main>
-<footer>smart-dns-panel · dữ liệu: ~/apps/smart-dns-panel/state.json · dnsmasq: ~/apps/yt-albania + NAS:/volume1/docker/yt-dns</footer>
-<script>
-let EGRESSES = {};
-async function load(){
-  const r = await fetch('/api/state'); const d = await r.json();
-  EGRESSES = d.egresses; render(d.services);
-}
-function render(services){
-  const tb = document.getElementById('rows'); tb.innerHTML='';
-  services.forEach(s => tb.appendChild(row(s)));
-}
-function row(s){
-  const tr = document.createElement('tr');
-  const tdName = document.createElement('td');
-  const inp = document.createElement('input'); inp.value = s.name || ''; inp.placeholder='YouTube';
-  tdName.appendChild(inp);
-  const tdDom = document.createElement('td');
-  const ta = document.createElement('textarea'); ta.rows = 2; ta.style.cssText='width:100%;background:#12141a;color:#e8eaf0;border:1px solid #262a36;border-radius:8px;padding:7px 9px;font-size:13px;font-family:inherit;resize:vertical';
-  ta.value = (s.domains||[]).join(', '); ta.placeholder='youtube.com, youtu.be, ...';
-  tdDom.appendChild(ta);
-  const tdEg = document.createElement('td');
-  const sel = document.createElement('select');
-  Object.entries(EGRESSES).forEach(([k,v])=>{ const o=document.createElement('option'); o.value=k; o.textContent=v.label; sel.appendChild(o); });
-  sel.value = s.egress || 'direct';
-  tdEg.appendChild(sel);
-  const tdAct = document.createElement('td');
-  const bV = document.createElement('button'); bV.className='ghost'; bV.textContent='Kiểm chứng';
-  bV.onclick = ()=> verify({name:inp.value, egress:sel.value, domains:parseDomains(ta.value)}, tr);
-  const bD = document.createElement('button'); bD.className='danger'; bD.textContent='Xoá'; bD.style.marginLeft='6px';
-  bD.onclick = ()=> tr.remove();
-  tdAct.appendChild(bV); tdAct.appendChild(bD);
-  tr.append(tdName, tdDom, tdEg, tdAct);
-  const tdRes = document.createElement('td'); tdRes.colSpan = 4; tdRes.className='result'; tr.appendChild(tdRes);
-  return tr;
-}
-function parseDomains(v){ return v.split(/[,\\s]+/).map(x=>x.trim().toLowerCase()).filter(Boolean); }
-function addRow(){ document.getElementById('rows').appendChild(row({name:'', domains:[], egress:'direct'})); }
-function collect(){
-  const rows = [...document.querySelectorAll('#rows tr')].filter(tr=>tr.children.length>=4 && tr.querySelector('select'));
-  return rows.map(tr=>({
-    name: tr.children[0].querySelector('input').value,
-    domains: parseDomains(tr.children[1].querySelector('textarea').value),
-    egress: tr.children[2].querySelector('select').value
-  }));
-}
-async function save(){
-  const msg = document.getElementById('msg');
-  const svcs = collect();
-  if(svcs.length===0 && !confirm('Không có service nào trong bảng — lưu sẽ XOÁ toàn bộ định tuyến. Tiếp tục?')) return;
-  msg.textContent = 'Đang áp dụng...'; msg.className='msg';
-  const r = await fetch('/api/save',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({services:svcs})});
-  const d = await r.json();
-  if(!r.ok){ msg.textContent = 'Lỗi: ' + (d.error||JSON.stringify(d)); msg.className='msg bad'; return; }
-  msg.textContent = 'Đã lưu. ' + JSON.stringify(d.apply);
-  msg.className = 'msg ' + (Object.values(d.apply).every(x=>x.ok) ? 'ok' : 'bad');
-}
-async function verify(svc, tr){
-  const td = tr.children[4];
-  td.textContent = 'Đang kiểm chứng...';
-  const r = await fetch('/api/verify',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(svc)});
-  const d = await r.json();
-  let html = '';
-  (d.checks||[]).forEach(c=>{
-    html += `<div>${c.domain}: DNS ${c.dns.join(',')||'∅'} <span class="${c.dns_ok?'ok':'bad'}">${c.dns_ok?'OK':'SAI'}</span> · HTTP ${c.http} <span class="${c.http_ok?'ok':'bad'}">${c.http_ok?'OK':'LỖI'}</span></div>`;
-  });
-  if(d.exit) html += `<div>Exit: ${d.exit.ip||'?'} ${d.exit.country||''} ${d.exit.city||''}</div>`;
-  html += `<div class="${d.ok?'ok':'bad'}">${d.ok?'✓ Đạt':'✗ Không đạt'}</div>`;
-  td.innerHTML = html;
-}
-async function loadCountries(){
-  const p = document.getElementById('egProvider').value;
-  const wrap = document.getElementById('egWgWrap');
-  if(wrap) wrap.style.display = (p === 'wg') ? 'block' : 'none';
-  if(p === 'wg') return;
-  const r = await fetch('/api/countries?provider='+p); const d = await r.json();
-  const dl = document.getElementById('egCountryList'); dl.innerHTML='';
-  (d.countries||[]).forEach(c=>{ const o=document.createElement('option'); o.value=c; dl.appendChild(o); });
-}
-async function loadEgresses(){
-  const r = await fetch('/api/egresses'); const d = await r.json();
-  const tb = document.getElementById('egrows'); tb.innerHTML='';
-  d.egresses.forEach(e=>{
-    const tr = document.createElement('tr');
-    const st = e.status === 'healthy' ? `<span class="ok">healthy</span>` : `<span class="bad">${e.status}</span>`;
-    const exit = e.exit && e.exit.ip ? ` · ${e.exit.ip} ${e.exit.country||''} ${e.exit.city||''}` : '';
-    tr.innerHTML = `<td>${e.name}</td><td>${e.label}</td><td>${e.provider}</td><td>${st}${exit}</td>`;
-    const td = document.createElement('td');
-    const b = document.createElement('button'); b.className='danger'; b.textContent='Xoá';
-    b.onclick = async ()=>{
-      if(!confirm('Xoá egress '+e.name+'? Tunnel + relay sẽ bị gỡ.')) return;
-      const rr = await fetch('/api/egress/delete',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({name:e.name})});
-      const dd = await rr.json();
-      const m = document.getElementById('egMsg');
-      m.textContent = dd.ok ? 'Đã xoá '+e.name : ('Lỗi: '+(dd.error||JSON.stringify(dd)));
-      m.className = 'msg ' + (dd.ok?'ok':'bad');
-      loadEgresses(); load();
-    };
-    td.appendChild(b);
-    if(e.managed){
-      const bu = document.createElement('button'); bu.className='ghost'; bu.textContent='Sửa WG'; bu.style.marginRight='6px';
-      bu.onclick = ()=>{ document.getElementById('upName').value = e.name; const ta=document.getElementById('upWg'); ta.focus(); ta.scrollIntoView({block:'center'}); };
-      td.insertBefore(bu, b);
-    }
-    tr.appendChild(td);
-    tb.appendChild(tr);
-  });
-}
-async function createEgress(){
-  const m = document.getElementById('egMsg');
-  const prov = document.getElementById('egProvider').value;
-  const body = {name:document.getElementById('egName').value, provider:prov, country:document.getElementById('egCountry').value};
-  if(prov === 'wg') body.wg_config = document.getElementById('egWg').value;
-  m.textContent = 'Đang tạo tunnel (có thể 30-60s)...'; m.className='msg';
-  const r = await fetch('/api/egress/create',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});
-  const d = await r.json();
-  if(d.ok){ m.textContent = 'Đã tạo '+body.name+' — exit '+(d.exit?d.exit.ip+' '+d.exit.country:'?'); m.className='msg ok'; document.getElementById('egName').value=''; document.getElementById('egCountry').value=''; if(prov==='wg') document.getElementById('egWg').value=''; }
-  else { m.textContent = 'Lỗi: '+(d.error||JSON.stringify(d)); m.className='msg bad'; }
-  loadEgresses(); load();
-}
-async function updateWg(){
-  const m = document.getElementById('upMsg');
-  const name = document.getElementById('upName').value.trim();
-  const cfg = document.getElementById('upWg').value;
-  if(!name){ m.textContent='Nhập tên egress cần cập nhật.'; m.className='msg bad'; return; }
-  if(!cfg.trim()){ m.textContent='Dán config WireGuard mới vào ô dưới.'; m.className='msg bad'; return; }
-  m.textContent = 'Đang cập nhật + recreate tunnel (có thể 30-60s)...'; m.className='msg';
-  const r = await fetch('/api/egress/wg-update',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({name:name, wg_config:cfg})});
-  const d = await r.json();
-  if(d.ok){ m.textContent = 'Đã cập nhật '+name+' — exit '+(d.exit?d.exit.ip+' '+d.exit.country:'?'); m.className='msg ok'; document.getElementById('upWg').value=''; }
-  else { m.textContent = 'Lỗi: '+(d.error||JSON.stringify(d)); m.className='msg bad'; }
-  loadEgresses(); load();
-}
-load(); loadEgresses(); loadCountries();
-</script></body></html>
-"""
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -582,12 +376,29 @@ class Handler(BaseHTTPRequestHandler):
                 "Chưa có egress nào — tạo ở mục Egress bên dưới. ")
         note += ("Tạo egress mới: gluetun + nginx SNI relay tự động, cấp port riêng, "
                  "rồi gán domain vào ở bảng trên.")
-        return (PAGE.replace("__CHIP__", f"{DOT_HOST or 'smart-dns'} · {RELAY_IP or '?'}")
+        # đọc file mỗi request: sửa giao diện không cần restart panel
+        try:
+            with open(PAGE_FILE, encoding="utf-8") as f:
+                html = f.read()
+        except OSError as e:
+            return f"<h1>thiếu giao diện</h1><p>{PAGE_FILE}: {e}</p>"
+        return (html.replace("__CHIP__", f"{DOT_HOST or 'smart-dns'} · {RELAY_IP or '?'}")
                     .replace("__EGRESS_NOTE__", note))
 
     def do_GET(self):
         if self.path in ("/", "/index.html"):
             return self._send(200, self._page(), "text/html; charset=utf-8")
+        if self.path.startswith("/static/"):
+            rel = self.path[len("/static/"):].split("?", 1)[0]
+            if not rel or ".." in rel or rel.startswith("/"):
+                return self._json(404, {"error": "not found"})
+            fp = os.path.join(config.PANEL_DIR, "static", rel)
+            try:
+                with open(fp, "rb") as f:
+                    data = f.read()
+            except OSError:
+                return self._json(404, {"error": "not found"})
+            return self._send(200, data, mimetypes.guess_type(fp)[0] or "application/octet-stream")
         if self.path == "/api/state":
             try:
                 st = load_state()

@@ -22,6 +22,7 @@ Web UI nhỏ (Python stdlib, không dependency) quản lý smart-DNS:
 
 | File | Việc |
 |---|---|
+| `static/index.html` | giao diện (HTML+CSS+JS thuần, gọi JSON API) — sửa file này là đổi UI, không cần restart panel; `__CHIP__` / `__EGRESS_NOTE__` được server thay |
 | `app.py` | HTTP server + API (`/api/state`, `/api/save`, `/api/verify`, `/api/egresses`, `/api/countries`, `/api/egress/create`, `/api/egress/wg-update`, `/api/egress/delete`) |
 | `config.py` | đọc `panel.env` (cạnh `app.py`) / biến môi trường — mọi đường dẫn, IP, host, tên container nằm ở đây |
 | `egress.py` | tạo/xoá/cập nhật egress: gluetun compose + SNI relay, PIA custom WG (token → serverlist → addKey), Surfshark creds, hoặc parse file WireGuard `.conf` dán vào (`provider=wg`) |
@@ -88,6 +89,9 @@ Panel **không có auth** — đặt sau Traefik `forwardAuth` (dashauth) hoặc
 - `/api/verify`: service đạt khi **mọi domain DNS đúng** và **ít nhất một domain HTTP trả lời**
   (HTTP 000 ở apex của domain asset như googlevideo/ytimg là bình thường; 3xx/4xx tính là đạt).
 - Nút "Lưu & áp dụng" chặn lưu danh sách rỗng (tránh xoá sạch định tuyến do nhầm).
+- Giao diện nằm ở `static/index.html`, đọc lại mỗi request (`GET /`, `/static/*` phục vụ file tĩnh) —
+  thay UI chỉ cần giữ đúng các endpoint JSON (`/api/state`, `/api/save`, `/api/verify`, `/api/egresses`,
+  `/api/countries`, `/api/egress/create`, `/api/egress/wg-update`, `/api/egress/delete`, `/api/health`).
 
 ## Dán config WireGuard (`provider=wg`)
 
