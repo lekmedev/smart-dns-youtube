@@ -6,12 +6,14 @@ Sửa state.json -> render dnsmasq (creek + NAS) + Traefik tcp routers -> reload
 
 Chạy: python3 app.py  (systemd user unit smart-dns-panel.service, port 8290)
 """
+import ipaddress
 import json
 import mimetypes
 import os
 import re
 import subprocess
 import sys
+import threading
 import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -84,6 +86,52 @@ def sh(cmd, timeout=60, input_text=None):
     return p.returncode, p.stdout.strip(), p.stderr.strip()
 
 
+def run_cmd(args, timeout=60, input_text=None):
+    """Chạy lệnh dạng list tham số, KHÔNG qua shell (chống command injection)."""
+    try:
+        p = subprocess.run(args, shell=False, input=input_text, text=True,
+                           capture_output=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return 124, "", "timeout"
+    except OSError as e:
+        return 127, "", str(e)
+    return p.returncode, p.stdout.strip(), p.stderr.strip()
+
+
+DOMAIN_RE = re.compile(
+    r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*")
+CONTAINER_RE = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*")
+MAX_BODY = 1024 * 1024
+MAX_DOMAINS_PER_VERIFY = 50
+PANEL_TOKEN = (config.get("PANEL_TOKEN") or "").strip()
+PANEL_HOST = (config.get("PANEL_HOST") or "0.0.0.0").strip()
+VERIFY_SEM = threading.BoundedSemaphore(4)
+
+
+def is_valid_domain(domain):
+    if not isinstance(domain, str):
+        return False
+    d = domain.strip().lower()
+    if not d or len(d) > 253 or ".." in d:
+        return False
+    return bool(DOMAIN_RE.fullmatch(d))
+
+
+def _prune_backups(path, keep=10):
+    """Giữ lại `keep` file .bak* mới nhất cạnh `path`."""
+    d = os.path.dirname(path) or "."
+    base = os.path.basename(path)
+    try:
+        names = sorted(n for n in os.listdir(d) if n.startswith(base + ".bak"))
+    except OSError:
+        return
+    for n in names[:-keep]:
+        try:
+            os.remove(os.path.join(d, n))
+        except OSError:
+            pass
+
+
 def load_state():
     if not os.path.exists(STATE_FILE):
         # clone mới: tự tạo state rỗng để panel chạy được ngay
@@ -102,6 +150,7 @@ def save_state(state):
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(state, f, ensure_ascii=False, indent=2)
     os.replace(tmp, STATE_FILE)
+    _prune_backups(STATE_FILE)
 
 
 def validate(state):
@@ -125,7 +174,7 @@ def validate(state):
             errs.append(f"{name or i+1}: chưa có domain")
         for d in doms:
             d = d.strip().lower()
-            if not re.fullmatch(r"[a-z0-9]([a-z0-9.-]*[a-z0-9])?", d):
+            if not is_valid_domain(d):
                 errs.append(f"{name or i+1}: domain '{d}' không hợp lệ")
             elif d in seen:
                 errs.append(f"domain '{d}' bị trùng")
@@ -263,6 +312,7 @@ def write_traefik(state):
     new = head.rstrip("\n") + "\n\n" + render_tcp_section(state)
     with open(TRAEFIK_DYN + ".bak-panel-" + ts(), "w", encoding="utf-8") as f:
         f.write(cur)
+    _prune_backups(TRAEFIK_DYN)
     # ghi in-place (cùng inode) để bind-mount trong container thấy thay đổi
     with open(TRAEFIK_DYN, "w", encoding="utf-8") as f:
         f.write(new)
@@ -278,7 +328,8 @@ def write_creek_dnsmasq(state):
         f.write(content)
     if not DNSMASQ_CONTAINER:
         return True, f"ghi {HOST_CONF} (không restart container)"
-    rc, out, err = sh(f"docker restart {DNSMASQ_CONTAINER}", timeout=60)
+    _prune_backups(HOST_CONF)
+    rc, out, err = run_cmd(["docker", "restart", DNSMASQ_CONTAINER], timeout=60)
     return rc == 0, (err or out)
 
 
@@ -290,14 +341,15 @@ def write_nas_dnsmasq(state):
         f"cp {NAS_CONF} {NAS_CONF}.bak-panel-$(date +%Y%m%d-%H%M%S) 2>/dev/null; "
         f"cat > {NAS_CONF} && {NAS_RESTART_CMD}"
     )
-    rc, out, err = sh(f"ssh -o ConnectTimeout=10 -o BatchMode=yes {NAS_HOST} '{remote}'",
-                      timeout=90, input_text=content)
+    rc, out, err = run_cmd(["ssh", "-o", "ConnectTimeout=10", "-o", "BatchMode=yes",
+                            NAS_HOST, remote], timeout=90, input_text=content)
     if rc != 0:
         return False, (err or out)
     if NAS_STATE_FILE:
         payload = json.dumps({"services": state["services"]}, ensure_ascii=False, indent=2)
-        rc2, out2, err2 = sh(f"ssh -o ConnectTimeout=10 -o BatchMode=yes {NAS_HOST} 'cat > {NAS_STATE_FILE}'",
-                             timeout=30, input_text=payload)
+        rc2, out2, err2 = run_cmd(["ssh", "-o", "ConnectTimeout=10", "-o", "BatchMode=yes",
+                                   NAS_HOST, f"cat > {NAS_STATE_FILE}"],
+                                  timeout=30, input_text=payload)
         if rc2 != 0:
             return False, (err2 or out2)
     return True, (err or out)
@@ -317,30 +369,39 @@ def apply_state(state):
     return res
 
 
+UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+      "(KHTML, like Gecko) Chrome/131.0 Safari/537.36")
+
+
 def dns_ips(domain):
-    rc, out, _ = sh(f"dig +short +time=3 +tries=1 @127.0.0.1 {domain} A", timeout=15)
-    return [x for x in out.splitlines() if re.fullmatch(r"[0-9.]+", x.strip())]
+    rc, out, _ = run_cmd(["dig", "+short", "+time=3", "+tries=1", "@127.0.0.1", domain, "A"],
+                         timeout=15)
+    ips = []
+    for x in out.splitlines():
+        try:
+            ips.append(str(ipaddress.ip_address(x.strip())))
+        except ValueError:
+            continue
+    return ips
 
 
 def http_code(domain, via_relay):
+    cmd = ["curl", "-s", "-m", "20", "-o", "/dev/null", "-w", "%{http_code}"]
     if via_relay:
-        cmd = (f"curl -s -m 20 -o /dev/null -w '%{{http_code}}' "
-               f"--resolve {domain}:443:{RELAY_IP} https://{domain}/ "
-               f"-A 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-               f"(KHTML, like Gecko) Chrome/131.0 Safari/537.36'")
-    else:
-        cmd = (f"curl -s -m 20 -o /dev/null -w '%{{http_code}}' https://{domain}/ "
-               f"-A 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-               f"(KHTML, like Gecko) Chrome/131.0 Safari/537.36'")
-    rc, out, _ = sh(cmd, timeout=30)
+        cmd += ["--resolve", f"{domain}:443:{RELAY_IP}"]
+    cmd += ["-A", UA, "--", f"https://{domain}/"]
+    rc, out, _ = run_cmd(cmd, timeout=30)
     return out.strip() or "000"
 
 
 def exit_geo(container):
     if not container:
         return None
-    rc, out, _ = sh(
-        f"docker exec {container} wget -qO- -T 8 https://ipinfo.io/json", timeout=25)
+    if not isinstance(container, str) or not CONTAINER_RE.fullmatch(container):
+        return {"ip": None, "country": None, "city": None, "error": "container không hợp lệ"}
+    rc, out, _ = run_cmd(
+        ["docker", "exec", container, "wget", "-qO-", "-T", "8", "https://ipinfo.io/json"],
+        timeout=25)
     try:
         d = json.loads(out)
         return {"ip": d.get("ip"), "country": d.get("country"), "city": d.get("city")}
@@ -349,7 +410,16 @@ def exit_geo(container):
 
 
 def verify_service(svc):
-    domains = svc.get("domains") or []
+    if not isinstance(svc, dict):
+        return {"ok": False, "error": "payload phải là object", "checks": []}
+    domains = svc.get("domains")
+    if domains is None:
+        domains = []
+    if not isinstance(domains, list) or len(domains) > MAX_DOMAINS_PER_VERIFY:
+        return {"ok": False, "error": "domains phải là list (tối đa 50)", "checks": []}
+    for d in domains:
+        if not is_valid_domain(d):
+            return {"ok": False, "error": f"domain không hợp lệ: {d!r}", "checks": []}
     eg = svc.get("egress")
     via_relay = eg != "direct"
     out = {"name": svc.get("name"), "egress": eg, "checks": []}
@@ -392,7 +462,19 @@ class Handler(BaseHTTPRequestHandler):
     sys_version = ""
 
     def log_message(self, fmt, *args):
-        pass
+        try:
+            sys.stderr.write("[panel] %s %s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), fmt % args))
+            sys.stderr.flush()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _authorized(self):
+        if not PANEL_TOKEN:
+            return True
+        if self.headers.get("X-Panel-Token") == PANEL_TOKEN:
+            return True
+        self._json(401, {"error": "thiếu hoặc sai X-Panel-Token"})
+        return False
 
     def _send(self, code, body, ctype="application/json; charset=utf-8"):
         data = body.encode() if isinstance(body, str) else body
@@ -424,6 +506,8 @@ class Handler(BaseHTTPRequestHandler):
                     .replace("__EGRESS_NOTE__", note))
 
     def do_GET(self):
+        if self.path.startswith("/api/") and self.path != "/api/health" and not self._authorized():
+            return
         if self.path in ("/", "/index.html"):
             return self._send(200, self._page(), "text/html; charset=utf-8")
         if self.path.startswith("/static/"):
@@ -480,8 +564,15 @@ class Handler(BaseHTTPRequestHandler):
         self._json(404, {"error": "not found"})
 
     def do_POST(self):
+        if not self._authorized():
+            return
         try:
             n = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            return self._json(400, {"error": "Content-Length không hợp lệ"})
+        if n < 0 or n > MAX_BODY:
+            return self._json(413, {"error": "payload quá lớn (tối đa 1 MiB)"})
+        try:
             body = json.loads(self.rfile.read(n).decode() or "{}")
         except Exception as e:  # noqa: BLE001
             return self._json(400, {"error": f"json lỗi: {e}"})
@@ -506,14 +597,19 @@ class Handler(BaseHTTPRequestHandler):
                 r["apply"] = apply_state(st)
             return self._json(200 if r.get("ok") else 400, r)
         if self.path == "/api/verify":
+            if not VERIFY_SEM.acquire(blocking=False):
+                return self._json(429, {"error": "đang có nhiều yêu cầu verify, thử lại sau",
+                                        "ok": False, "checks": []})
             try:
                 return self._json(200, verify_service(body))
             except Exception as e:  # noqa: BLE001
                 return self._json(500, {"error": str(e), "ok": False, "checks": []})
+            finally:
+                VERIFY_SEM.release()
         self._json(404, {"error": "not found"})
 
 
 if __name__ == "__main__":
     if not RELAY_IP:
         sys.exit("thiếu RELAY_IP — đặt trong panel.env (hoặc biến môi trường RELAY_IP)")
-    ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
+    ThreadingHTTPServer((PANEL_HOST, PORT), Handler).serve_forever()
