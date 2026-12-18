@@ -1,0 +1,42 @@
+# VPS: gluetun tunnel (quốc gia đích) + nginx SNI relay chạy trong netns của tunnel.
+# Relay đọc SNI rồi dial thẳng tới host thật, nên mọi kết nối ra đều mang IP của quốc gia đó.
+#
+# Chạy: docker compose -f compose/creek-vpn-egress.yml up -d
+# BẮT BUỘC: recreate cả 2 service cùng lúc khi đổi cấu hình tunnel —
+#   docker compose -f compose/creek-vpn-egress.yml up -d --force-recreate vpn-egress yt-sniproxy
+
+services:
+  vpn-egress:
+    image: qmcgaw/gluetun:latest
+    container_name: vpn-egress
+    restart: unless-stopped
+    cap_add:
+      - NET_ADMIN
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    env_file:
+      - ../.env
+    environment:
+      # 443 để relay (cùng netns) bind được; 8888/1080 để test exit country qua proxy
+      FIREWALL_INPUT_PORTS: "8888,1080,443"
+      HTTPPROXY: "on"
+      HTTPPROXY_LISTENING_ADDRESS: "0.0.0.0:8888"
+      SOCKS5_ENABLED: "on"
+      SOCKS5_LISTENING_ADDRESS: "0.0.0.0:1080"
+      TZ: Asia/Ho_Chi_Minh
+    ports:
+      # proxy để kiểm chứng exit IP (đặt sau firewall, thêm auth nếu mở ra internet)
+      - "127.0.0.1:8889:8888"
+      # relay: publish trên docker bridge gateway để Traefik gọi được.
+      # 127.0.0.1:PORT là loopback CỦA Traefik, không phải của host.
+      - "172.17.0.1:9444:443"
+
+  yt-sniproxy:
+    image: nginx:alpine
+    container_name: yt-sniproxy
+    restart: unless-stopped
+    network_mode: "service:vpn-egress"
+    depends_on:
+      - vpn-egress
+    volumes:
+      - ../build/sniproxy.conf:/etc/nginx/nginx.conf:ro

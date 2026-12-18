@@ -1,0 +1,15 @@
+# DNS server cho thiết bị trong LAN (TV, điện thoại).
+# Dùng khi port 53 của VPS bị nhà cung cấp chặn — trường hợp phổ biến.
+#
+# Chạy: docker compose -f compose/nas-dns.yml up -d
+# Sau đó đặt DNS của thiết bị = LAN_DNS_IP trong .env
+
+services:
+  dns:
+    image: dockurr/dnsmasq:latest
+    container_name: yt-dns
+    restart: unless-stopped
+    # host network để bind đúng LAN_DNS_IP:53
+    network_mode: host
+    volumes:
+      - ../build/dnsmasq-lan.conf:/etc/dnsmasq.conf:ro

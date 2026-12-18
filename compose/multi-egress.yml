@@ -1,0 +1,60 @@
+# Ví dụ 2 egress: mỗi nhóm domain = 1 gluetun tunnel + 1 nginx SNI relay trong
+# cùng netns + 1 port publish riêng trên DOCKER_GATEWAY.
+# Nhóm 1 = albania (YouTube, 172.17.0.1:9444) — cấu hình VPN lấy từ ../.env
+# Nhóm 2 = singapore (xamvn.com, 172.17.0.1:9445) — override country bằng file
+#          config/vpn-sg.env (env_file sau ghi đè env_file trước).
+#
+# Chạy: docker compose -f compose/multi-egress.yml up -d
+# BẮT BUỘC recreate tunnel + relay cùng nhau:
+#   docker compose -f compose/multi-egress.yml up -d --force-recreate vpn-al sniproxy-al
+
+services:
+  vpn-al:
+    image: qmcgaw/gluetun:latest
+    container_name: vpn-al
+    restart: unless-stopped
+    cap_add: [NET_ADMIN]
+    devices: ["/dev/net/tun:/dev/net/tun"]
+    env_file: [../.env]
+    environment:
+      FIREWALL_INPUT_PORTS: "8888,1080,443"
+      HTTPPROXY: "on"
+      SOCKS5_ENABLED: "on"
+      TZ: Asia/Ho_Chi_Minh
+    ports:
+      - "127.0.0.1:8889:8888"     # kiểm chứng exit IP
+      - "172.17.0.1:9444:443"     # SNI relay
+
+  sniproxy-al:
+    image: nginx:alpine
+    container_name: sniproxy-al
+    restart: unless-stopped
+    network_mode: "service:vpn-al"
+    depends_on: [vpn-al]
+    volumes:
+      - ../build/sniproxy.conf:/etc/nginx/nginx.conf:ro
+
+  vpn-sg:
+    image: qmcgaw/gluetun:latest
+    container_name: vpn-sg
+    restart: unless-stopped
+    cap_add: [NET_ADMIN]
+    devices: ["/dev/net/tun:/dev/net/tun"]
+    env_file: [../.env, ../config/vpn-sg.env]
+    environment:
+      FIREWALL_INPUT_PORTS: "8888,1080,443"
+      HTTPPROXY: "on"
+      SOCKS5_ENABLED: "on"
+      TZ: Asia/Ho_Chi_Minh
+    ports:
+      - "127.0.0.1:8890:8888"
+      - "172.17.0.1:9445:443"
+
+  sniproxy-sg:
+    image: nginx:alpine
+    container_name: sniproxy-sg
+    restart: unless-stopped
+    network_mode: "service:vpn-sg"
+    depends_on: [vpn-sg]
+    volumes:
+      - ../build/sniproxy.conf:/etc/nginx/nginx.conf:ro

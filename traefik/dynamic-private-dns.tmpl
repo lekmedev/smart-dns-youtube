@@ -1,0 +1,41 @@
+# Traefik dynamic config cho Private DNS (DoT + DoH) — template.
+# render.sh sinh build/traefik-dynamic-private-dns.yml khi .env có PRIVATE_DNS_HOST.
+#
+# - DoT: TCP router trên entrypoint `dot` (:853), TLS do Traefik giải mã bằng
+#   Let's Encrypt (HTTP-01), rồi chuyển tiếp DNS TCP thường tới dnsmasq
+#   (DOT_BACKEND). HostSNI đúng 1 hostname.
+# - DoH: HTTP router https://<PRIVATE_DNS_HOST>/dns-query trên entrypoint
+#   `websecure` (:443) → container doh-server (HTTP thường, port DOH_LISTEN).
+#
+# Entrypoint `dot` phải khai báo trong config TĨNH của Traefik — xem
+# traefik/traefik-static-dot.tmpl và docs/private-dns.md.
+
+http:
+  routers:
+    doh-private:
+      rule: "Host(`__PRIVATE_DNS_HOST__`) && Path(`/dns-query`)"
+      entryPoints:
+        - websecure
+      service: doh-private-svc
+      tls:
+        certResolver: letsencrypt
+  services:
+    doh-private-svc:
+      loadBalancer:
+        servers:
+          - url: "http://doh-server:__DOH_LISTEN__"
+
+tcp:
+  routers:
+    dot-private:
+      entryPoints:
+        - dot
+      rule: "HostSNI(`__PRIVATE_DNS_HOST__`)"
+      tls:
+        certResolver: letsencrypt
+      service: dot-private-svc
+  services:
+    dot-private-svc:
+      loadBalancer:
+        servers:
+          - address: "__DOT_BACKEND__"

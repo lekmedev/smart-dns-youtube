@@ -1,0 +1,25 @@
+{
+  "services": [
+    {
+      "name": "YouTube",
+      "egress": "albania",
+      "domains": [
+        "youtube.com",
+        "youtu.be",
+        "youtube-nocookie.com",
+        "googlevideo.com",
+        "ytimg.com",
+        "yt3.ggpht.com",
+        "yt4.ggpht.com",
+        "youtubei.googleapis.com"
+      ]
+    },
+    {
+      "name": "xamvn",
+      "egress": "singapore",
+      "domains": [
+        "xamvn.com"
+      ]
+    }
+  ]
+}

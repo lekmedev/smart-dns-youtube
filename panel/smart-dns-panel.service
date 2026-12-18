@@ -1,0 +1,19 @@
+[Unit]
+Description=Smart-DNS panel (gan domain -> VPN/direct) — :8290
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 %h/apps/smart-dns-panel/app.py
+WorkingDirectory=%h/apps/smart-dns-panel
+Environment="PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+Environment="PANEL_PORT=8290"
+Restart=always
+RestartSec=3
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=default.target

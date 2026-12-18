@@ -1,0 +1,27 @@
+# Cầu nối dnsmasq → Cloudflare Gateway (DoH): chặn quảng cáo/lọc nội dung theo policy
+# của Zero Trust DNS location, trong khi dnsmasq vẫn giữ các override smart-DNS.
+#
+# Cách dùng:
+#   1) .env: CF_GATEWAY_DOH=https://<location-id>.cloudflare-gateway.com/dns-query
+#            UPSTREAM_DNS="127.0.0.1#5053"
+#   2) ./scripts/render.sh
+#   3) docker compose --env-file .env -f compose/cf-gateway-doh.yml up -d
+#   4) docker restart <dnsmasq container>   (dnsmasq chỉ đọc server= lúc khởi động)
+#
+# Vì sao dùng adguard/dnsproxy: `cloudflared proxy-dns` đã bị bỏ từ cloudflared
+# 2026.2.0 ("DNS Proxy is no longer supported"). dnsproxy nhận thẳng URL DoH.
+# Chỉ dùng MỘT upstream (127.0.0.1#5053): nếu để kèm 1.1.1.1, dnsmasq hỏi song song
+# và câu trả lời không-bị-chặn có thể thắng → adblock chập chờn.
+
+services:
+  cf-doh-proxy:
+    image: adguard/dnsproxy:latest
+    container_name: cf-doh-proxy
+    restart: unless-stopped
+    # host network để bind 127.0.0.1:5053 (chỉ dnsmasq trên host gọi tới)
+    network_mode: host
+    command:
+      - --listen=127.0.0.1
+      - --port=5053
+      - --upstream=${CF_GATEWAY_DOH:?đặt CF_GATEWAY_DOH trong .env}
+      - --cache

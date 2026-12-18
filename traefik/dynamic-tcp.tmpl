@@ -1,0 +1,15 @@
+# Traefik dynamic config — TCP router đọc SNI cho từng nhóm domain.
+# Template: render.sh sinh bản thật vào build/traefik-dynamic-tcp.yml
+# (mỗi nhóm trong .env → 1 router + 1 service).
+#
+# - tls.passthrough: true  → Traefik KHÔNG giải mã TLS, chỉ đọc SNI rồi forward.
+#   Nhờ vậy không cần chứng chỉ cho các domain của người khác.
+# - HostSNIRegexp chỉ khớp đúng bộ domain — TUYỆT ĐỐI không dùng HostSNI(`*`):
+#   một TCP router catch-all trên entrypoint 443 dùng chung sẽ nuốt mọi kết nối TLS của box.
+# - address trỏ tới relay đã publish trên docker bridge gateway (SNI_BACKEND / <GROUP>_BACKEND).
+
+tcp:
+  routers:
+__TCP_ROUTERS__
+  services:
+__TCP_SERVICES__

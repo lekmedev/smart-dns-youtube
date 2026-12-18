@@ -1,0 +1,26 @@
+# bí mật
+.env
+.env.*
+!.env.example
+!*.env.example
+*.env
+*.key
+*.pem
+wireguard*.conf
+
+# panel: cấu hình + dữ liệu runtime của từng máy (chỉ commit bản .example)
+panel/panel.env
+panel/state.json
+panel/state.json.bak-*
+panel/egresses.json
+panel/providers.env
+panel/pia-regions.json
+panel/builtin-egresses.json
+
+# render output
+build/
+
+# rác
+__pycache__/
+*.pyc
+.DS_Store

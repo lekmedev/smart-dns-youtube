@@ -1,0 +1,14 @@
+{
+  "albania": {
+    "label": "Albania (PIA) — vpn-al",
+    "router": "yt-albania",
+    "backend": "172.17.0.1:9444",
+    "container": "vpn-al"
+  },
+  "singapore": {
+    "label": "Singapore — vpn1",
+    "router": "xamvn-singapore",
+    "backend": "172.17.0.1:9445",
+    "container": "vpn1"
+  }
+}
